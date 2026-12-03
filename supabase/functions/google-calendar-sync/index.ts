@@ -23,9 +23,11 @@ async function refreshAccessToken(refreshToken: string) {
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken, grant_type: 'refresh_token' }),
   });
-  const data = await response.json();
-  if (!response.ok || !data.access_token) throw new Error('Il collegamento Google Ã¨ scaduto. Ricollega il tuo account.');
-  return data.access_token as string;
+  const data = await response.json().catch(() => ({})) as { access_token?: string; error?: string };
+  if (response.ok && data.access_token) return data.access_token;
+  if (data.error === 'invalid_grant') throw new Error('Il collegamento Google è scaduto o è stato revocato. Premi Ricollega Google Calendar nelle Impostazioni.');
+  if (data.error === 'invalid_client') throw new Error('Le credenziali Google configurate su Supabase non sono valide.');
+  throw new Error('Google non ha rinnovato l’accesso. Riprova tra poco o controlla la configurazione Google.');
 }
 
 async function googleGet<T>(path: string, accessToken: string) {
