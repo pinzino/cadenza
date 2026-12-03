@@ -12,7 +12,7 @@ type GoogleConnection = { id: string; google_email: string | null };
 type GoogleCalendar = { id: string; title: string; color: string | null; is_primary: boolean; is_enabled: boolean; last_synced_at: string | null };
 
 const validTime = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
-const appVersion = '1.00';
+const appVersion = '1.0.1';
 
 function shortTime(minutes: number) {
   return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;

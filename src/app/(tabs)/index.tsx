@@ -222,11 +222,14 @@ export default function PlanScreen() {
   const dateOptions = useMemo(() => Array.from({ length: 7 }, (_, index) => toDateKey(addDays(now, index))), [now]);
   const agendaBlocks = useMemo(() => blocks.filter((block) => block.block_date === selectedDate), [blocks, selectedDate]);
   const agendaGoogleEvents = useMemo(() => googleEvents.filter((event) => eventOccursOnDate(event, selectedDate)), [googleEvents, selectedDate]);
-  const allDayGoogleEvents = useMemo(() => agendaGoogleEvents.filter((event) => event.is_all_day), [agendaGoogleEvents]);
+  const completedTaskIds = useMemo(() => new Set(tasks.filter((task) => task.is_complete).map((task) => task.id)), [tasks]);
+  const completedAgendaBlocks = useMemo(() => agendaBlocks.filter((block) => completedTaskIds.has(block.task_id)), [agendaBlocks, completedTaskIds]);
+  const completedGoogleEvents = useMemo(() => agendaGoogleEvents.filter((event) => event.is_complete), [agendaGoogleEvents]);
+  const allDayGoogleEvents = useMemo(() => agendaGoogleEvents.filter((event) => event.is_all_day && !event.is_complete), [agendaGoogleEvents]);
   const timedAgenda = useMemo(() => [
-    ...agendaBlocks.map((block) => ({ kind: 'block' as const, block, start: timeToMinutes(block.start_time), end: timeToMinutes(block.end_time) })),
-    ...agendaGoogleEvents.filter((event) => !event.is_all_day).map((event) => ({ kind: 'google' as const, event, start: eventDateKeyForSort(event, selectedDate), end: eventEndMinutesOnDate(event, selectedDate) })),
-  ].sort((first, second) => first.start - second.start), [agendaBlocks, agendaGoogleEvents, selectedDate]);
+    ...agendaBlocks.filter((block) => !completedTaskIds.has(block.task_id)).map((block) => ({ kind: 'block' as const, block, start: timeToMinutes(block.start_time), end: timeToMinutes(block.end_time) })),
+    ...agendaGoogleEvents.filter((event) => !event.is_all_day && !event.is_complete).map((event) => ({ kind: 'google' as const, event, start: eventDateKeyForSort(event, selectedDate), end: eventEndMinutesOnDate(event, selectedDate) })),
+  ].sort((first, second) => first.start - second.start), [agendaBlocks, agendaGoogleEvents, completedTaskIds, selectedDate]);
   const currentDate = toDateKey(now);
   const currentMinutes = now.getHours() * 60 + now.getMinutes();
   const currentTimeLabel = minutesToTime(currentMinutes).slice(0, 5);
@@ -235,7 +238,6 @@ export default function PlanScreen() {
   const nowLineIndex = !showingToday ? -1 : activeEntryIndex >= 0 ? activeEntryIndex : timedAgenda.findIndex((entry) => entry.start > currentMinutes);
   const unscheduledTasks = useMemo(() => tasks.filter((task) => !task.is_complete && !task.exclude_from_plan && task.is_unscheduled), [tasks]);
   const tasksNeedingPlacement = useMemo(() => tasks.filter((task) => !task.is_complete && !task.exclude_from_plan && (task.is_unscheduled || !blocks.some((block) => block.task_id === task.id))), [blocks, tasks]);
-  const completedTaskIds = useMemo(() => new Set(tasks.filter((task) => task.is_complete).map((task) => task.id)), [tasks]);
   const activeBlocks = useMemo(() => blocks.filter((block) => !completedTaskIds.has(block.task_id)), [blocks, completedTaskIds]);
   const overdueTaskIds = useMemo(() => {
     const activeIds = new Set(tasks.filter((task) => !task.is_complete && !task.exclude_from_plan).map((task) => task.id));
@@ -485,6 +487,18 @@ export default function PlanScreen() {
     await createPlan();
   }
 
+  function renderTaskBlock(block: DisplayBlock, isPast: boolean, nowFraction?: number) {
+    const isWork = block.category === 'Lavoro';
+    const isComplete = completedTaskIds.has(block.task_id);
+    const isMuted = isPast || isComplete;
+    return <Pressable key={block.id} onPress={() => openMove(block)} style={({ pressed }) => [styles.blockCard, isWork ? styles.workBlockCard : styles.personalBlockCard, isPast && overdueTaskIds.has(block.task_id) && styles.overdueBlockCard, pressed && styles.blockCardPressed]}>
+      <View style={styles.blockTime}><Text style={[styles.blockTimeText, isWork ? styles.workBlockTimeText : styles.personalBlockTimeText, isMuted && styles.pastText]}>{block.start_time.slice(0, 5)}</Text><Text style={[styles.blockEndText, isMuted && styles.pastText]}>{block.end_time.slice(0, 5)}</Text></View>
+      <View style={[styles.blockLine, isWork ? styles.workBlockLine : styles.personalBlockLine]} />
+      <View style={styles.blockContent}><View style={styles.blockTitleRow}><Text style={[styles.blockTitle, isMuted && styles.pastText]}>{block.title}</Text><View style={[styles.categoryPill, isWork ? styles.workCategoryPill : styles.personalCategoryPill]}><Text style={[styles.categoryPillText, isWork ? styles.workCategoryPillText : styles.personalCategoryPillText, isMuted && styles.pastText]}>{block.category}</Text></View></View><Text style={[styles.blockMeta, isMuted && styles.pastText]}>{formatBlockMeta(block)}</Text></View><CompletionControl isComplete={isComplete} accessibilityLabel={isComplete ? `Segna ${block.title} come da fare` : `Completa ${block.title}`} onPress={() => void toggleTaskFromPlan(block.task_id)} />
+      {nowFraction !== undefined && <NowLine label={currentTimeLabel} fraction={nowFraction} />}
+    </Pressable>;
+  }
+
   if (isCheckingSession) return <SafeAreaView style={styles.safeArea}><View style={styles.center}><ActivityIndicator color="#305D4A" size="large" /></View></SafeAreaView>;
   if (!userId) return <AuthScreen />;
   return (
@@ -515,22 +529,17 @@ export default function PlanScreen() {
               {showingToday && index === nowLineIndex && activeEntryIndex < 0 && <NowLine label={currentTimeLabel} />}
               <GoogleEventCard event={entry.event} selectedDate={selectedDate} isPast={isPast} nowFraction={nowFraction} nowLabel={currentTimeLabel} isUpdating={updatingGoogleEventIds.has(entry.event.id)} onToggleBlocking={() => void updateGoogleEvent(entry.event, 'blocks_time')} onToggleComplete={() => void updateGoogleEvent(entry.event, 'is_complete')} />
             </Fragment>;
-            const block = entry.block;
-            const isWork = block.category === 'Lavoro';
-            const isComplete = completedTaskIds.has(block.task_id);
-            const isMuted = isPast || isComplete;
             return <Fragment key={key}>
               {showingToday && index === nowLineIndex && activeEntryIndex < 0 && <NowLine label={currentTimeLabel} />}
-              <Pressable onPress={() => openMove(block)} style={({ pressed }) => [styles.blockCard, isWork ? styles.workBlockCard : styles.personalBlockCard, isPast && overdueTaskIds.has(block.task_id) && styles.overdueBlockCard, pressed && styles.blockCardPressed]}>
-              <View style={styles.blockTime}><Text style={[styles.blockTimeText, isWork ? styles.workBlockTimeText : styles.personalBlockTimeText, isMuted && styles.pastText]}>{block.start_time.slice(0, 5)}</Text><Text style={[styles.blockEndText, isMuted && styles.pastText]}>{block.end_time.slice(0, 5)}</Text></View>
-              <View style={[styles.blockLine, isWork ? styles.workBlockLine : styles.personalBlockLine]} />
-              <View style={styles.blockContent}><View style={styles.blockTitleRow}><Text style={[styles.blockTitle, isMuted && styles.pastText]}>{block.title}</Text><View style={[styles.categoryPill, isWork ? styles.workCategoryPill : styles.personalCategoryPill]}><Text style={[styles.categoryPillText, isWork ? styles.workCategoryPillText : styles.personalCategoryPillText, isMuted && styles.pastText]}>{block.category}</Text></View></View><Text style={[styles.blockMeta, isMuted && styles.pastText]}>{formatBlockMeta(block)}</Text></View><CompletionControl isComplete={isComplete} accessibilityLabel={isComplete ? `Segna ${block.title} come da fare` : `Completa ${block.title}`} onPress={() => void toggleTaskFromPlan(block.task_id)} />
-              {nowFraction !== undefined && <NowLine label={currentTimeLabel} fraction={nowFraction} />}
-              </Pressable>
+              {renderTaskBlock(entry.block, isPast, nowFraction)}
             </Fragment>;
           })}
           {showingToday && nowLineIndex < 0 && activeEntryIndex < 0 && <NowLine label={currentTimeLabel} />}
-          {!agendaBlocks.length && !agendaGoogleEvents.length && <View style={styles.emptyDay}><Text style={styles.emptyTitle}>Qui c’è spazio.</Text><Text style={styles.emptyCopy}>Scegli un altro giorno o ricalcola il piano.</Text></View>}
+          {!timedAgenda.length && !allDayGoogleEvents.length && !completedAgendaBlocks.length && !completedGoogleEvents.length && <View style={styles.emptyDay}><Text style={styles.emptyTitle}>Qui c’è spazio.</Text><Text style={styles.emptyCopy}>Scegli un altro giorno o ricalcola il piano.</Text></View>}
+          {(completedAgendaBlocks.length > 0 || completedGoogleEvents.length > 0) && <View style={styles.completedSection}>
+            <View style={styles.completedSectionHeader}><Text style={styles.completedSectionTitle}>Eseguiti · {formatPlanDate(selectedDate)}</Text><Text style={styles.sectionCount}>{completedAgendaBlocks.length + completedGoogleEvents.length} eventi</Text></View>
+            {[...completedAgendaBlocks.map((block) => ({ kind: 'block' as const, block, start: timeToMinutes(block.start_time) })), ...completedGoogleEvents.map((event) => ({ kind: 'google' as const, event, start: event.is_all_day ? -1 : eventDateKeyForSort(event, selectedDate) }))].sort((first, second) => first.start - second.start).map((entry) => entry.kind === 'block' ? renderTaskBlock(entry.block, true) : <GoogleEventCard key={`completed-google-${entry.event.id}`} event={entry.event} selectedDate={selectedDate} isUpdating={updatingGoogleEventIds.has(entry.event.id)} onToggleBlocking={() => void updateGoogleEvent(entry.event, 'blocks_time')} onToggleComplete={() => void updateGoogleEvent(entry.event, 'is_complete')} />)}
+          </View>}
         </>) }
         {Platform.OS !== 'web' && <Pressable disabled={isSchedulingReminders || !activeBlocks.length} onPress={() => void refreshReminders()} style={[styles.reminderButton, (!activeBlocks.length || isSchedulingReminders) && styles.reminderButtonDisabled]}>{isSchedulingReminders ? <ActivityIndicator color="#315D4A" /> : <Text style={styles.reminderButtonText}>🔔 Aggiorna promemoria</Text>}</Pressable>}
         <View style={styles.statsCard}><Text style={styles.statsTitle}>Le tue statistiche</Text><View style={styles.statsRow}><View style={styles.statItem}><Text style={styles.workStatValue}>{formatMinutes(stats.workMinutes)}</Text><Text style={styles.statLabel}>Lavoro pianificato</Text></View><View style={styles.statItem}><Text style={styles.personalStatValue}>{formatMinutes(stats.personalMinutes)}</Text><Text style={styles.statLabel}>Personale pianificato</Text></View></View><Text style={styles.completedStat}>✓ {stats.completed} task completati · {stats.active} ancora attivi</Text></View>
@@ -584,6 +593,9 @@ const styles = StyleSheet.create({
   googleDayHint: { color: '#756A8C', fontSize: 11, lineHeight: 16, marginBottom: 12 },
   weekDayCompleted: { color: '#437455', fontSize: 9, fontWeight: '800', marginTop: 3 },
   googleDot: { backgroundColor: '#9276DB', borderRadius: 3, height: 6, width: 6 },
+  completedSection: { borderTopColor: '#DEDAD2', borderTopWidth: 1, marginTop: 24, paddingTop: 16 },
+  completedSectionHeader: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', marginBottom: 12 },
+  completedSectionTitle: { color: '#607267', fontSize: 17, fontWeight: '800' },
   planButtonOverdue: { backgroundColor: '#9B7114' },
   overdueBlockCard: { borderColor: '#E2AF24', borderWidth: 2 },
   safeArea: { backgroundColor: '#F7F5F1', flex: 1 }, content: { paddingBottom: 120, paddingHorizontal: 20, paddingTop: 16 }, center: { alignItems: 'center', flex: 1, justifyContent: 'center', padding: 30 }, eyebrow: { color: '#517060', fontSize: 11, fontWeight: '800', letterSpacing: 1.8, marginBottom: 8 }, title: { color: '#252A26', fontSize: 30, fontWeight: '700', letterSpacing: -0.9 }, subtitle: { color: '#74716C', fontSize: 15, lineHeight: 21, marginTop: 8 }, settingsSummary: { backgroundColor: '#FFFFFF', borderColor: '#E8E4DC', borderRadius: 16, borderWidth: 1, gap: 6, marginTop: 21, padding: 14 }, summaryText: { color: '#68645E', fontSize: 12, fontWeight: '700', lineHeight: 18 }, planButton: { alignItems: 'center', backgroundColor: '#305D4A', borderRadius: 14, justifyContent: 'center', marginTop: 12, minHeight: 53 }, planButtonWarning: { backgroundColor: '#C7443E' }, planButtonPressed: { opacity: 0.72 }, planButtonText: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' }, errorText: { backgroundColor: '#FFF1E8', borderRadius: 12, color: '#9F3800', fontSize: 13, lineHeight: 19, marginTop: 15, padding: 12 },
